@@ -1,0 +1,430 @@
+{% extends 'base.html' %}
+{% block title %}Chatbot{% endblock %}
+{% block content %}
+<div class="container-fluid mt-4">
+  <div class="row">
+    <!-- Sidebar for chat history -->
+    <aside class="col-md-3 col-lg-2" id="chat-sidebar">
+      <div class="card shadow-sm mb-3">
+        <div class="card-header bg-gradient-primary text-white d-flex align-items-center justify-content-between rounded-top">
+          <span><i class="bi bi-chat-left-text me-2"></i>Chats</span>
+          <button class="btn btn-sm btn-light" id="new-chat-btn" title="New chat"><i class="bi bi-plus"></i></button>
+        </div>
+        <div class="list-group list-group-flush" id="chat-list" style="max-height: 70vh; overflow-y: auto;"></div>
+      </div>
+    </aside>
+    <!-- Main chat area -->
+    <main class="col-md-9 col-lg-7 offset-lg-1">
+      <div class="card shadow-lg border-0" id="chat-section" style="background: var(--card-bg);">
+        <div class="card-header bg-gradient-primary text-white d-flex align-items-center rounded-top">
+          <i class="bi bi-robot me-2"></i><strong>AI Assistant</strong>
+        </div>
+        <div class="card-body d-flex flex-column gap-2" style="height: 400px; overflow-y: auto; background: var(--chat-bg);" id="chat-box-wrapper">
+          <div id="chat-loading" class="text-center my-2" style="display: none;">
+            <div class="spinner-border text-primary" role="status">
+              <span class="visually-hidden">Translating chat...</span>
+            </div>
+            <div class="text-muted small mt-1">Translating chat...</div>
+          </div>
+          <div id="chat-box" class="flex-grow-1">
+            <!-- Chat messages appear here -->
+          </div>
+        </div>
+
+        <div class="card-footer p-2" style="background: var(--card-bg); border-top: 1px solid var(--chat-bg);">
+          <form class="input-group" onsubmit="event.preventDefault(); sendMessage();">
+            <select id="language-selector" class="form-select form-select-sm me-2" style="width: auto;">
+              <option value="en" selected>English</option>
+              <option value="hi">Hindi</option>
+              <option value="ta">Tamil</option>
+              <option value="te">Telugu</option>
+              <option value="kn">Kannada</option>
+              <option value="ml">Malayalam</option>
+              <option value="mr">Marathi</option>
+              <option value="gu">Gujarati</option>
+              <option value="bn">Bengali</option>
+              <option value="pa">Punjabi</option>
+              <option value="or">Odia</option>
+              <option value="ur">Urdu</option>
+            </select>
+
+            <input type="text" id="chat-input" class="form-control border-0 shadow-sm" placeholder="Ask anything..." style="background: var(--chat-bot-bg); color: var(--text); border-radius: 1rem;">
+            <button type="button" class="btn btn-secondary btn-icon ms-2" id="mic-btn" style="border-radius: 1rem; width: 44px; height: 44px;"><i class="bi bi-mic"></i></button>
+            <button class="btn btn-primary btn-icon d-flex align-items-center justify-content-center" id="send-btn" type="button" style="border-radius: 1rem; width: 44px; height: 44px;"><i class="bi bi-send"></i></button>
+      </form>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<script>
+let currentChatId = null;
+let chatMeta = {};
+
+// Load chat list on page load
+async function loadChats() {
+  const res = await fetch('/api/chats');
+  const chats = await res.json();
+  chatMeta = {};
+  const chatList = document.getElementById('chat-list');
+  chatList.innerHTML = '';
+  chats.forEach(chat => {
+    chatMeta[chat._id] = chat;
+    const item = document.createElement('div');
+    item.className = 'd-flex align-items-center list-group-item list-group-item-action';
+    if (chat._id === currentChatId) item.classList.add('active');
+    // Chat title with tooltip for date/time
+    const titleBtn = document.createElement('button');
+    titleBtn.className = 'flex-grow-1 text-start btn btn-link p-0 m-0 border-0';
+    titleBtn.textContent = chat.title || 'Chat';
+    titleBtn.title = chat.created_at ? (new Date(chat.created_at)).toLocaleString() : '';
+    titleBtn.onclick = () => selectChat(chat._id);
+    item.appendChild(titleBtn);
+    // Delete button
+    const delBtn = document.createElement('button');
+    delBtn.className = 'btn btn-sm btn-link text-danger ms-2';
+    delBtn.innerHTML = '<i class="bi bi-trash"></i>';
+    delBtn.title = 'Delete chat';
+    delBtn.onclick = async (e) => {
+      e.stopPropagation();
+      if (confirm('Delete this chat?')) {
+        await fetch(`/api/chats/${chat._id}`, { method: 'DELETE' });
+        if (currentChatId === chat._id) currentChatId = null;
+        await loadChats();
+        // Auto-select first chat or create new
+        const chatList = document.getElementById('chat-list');
+        if (chatList.children.length > 0) {
+          chatList.children[0].querySelector('button').click();
+        } else {
+          createNewChat();
+        }
+      }
+    };
+    item.appendChild(delBtn);
+    chatList.appendChild(item);
+  });
+}
+
+// Create a new chat (title will be set to first user message)
+async function createNewChat() {
+  currentChatId = null;
+  await loadChats();
+  document.getElementById('chat-box').innerHTML = '';
+}
+
+// Select a chat and load its messages
+async function selectChat(chatId) {
+  currentChatId = chatId;
+  await loadChats();
+  await loadChatMessages(chatId);
+}
+
+// Load messages for a chat
+async function loadChatMessages(chatId) {
+  const res = await fetch(`/api/chats/${chatId}`);
+  const messages = await res.json();
+  const chatBox = document.getElementById('chat-box');
+  const loadingSpinner = document.getElementById('chat-loading');
+  const language = document.getElementById('language-selector').value;
+
+  // Show spinner
+  loadingSpinner.style.display = 'block';
+  chatBox.innerHTML = '';
+
+  for (const msg of messages) {
+    let content = msg.content;
+
+    if (msg.role === 'assistant' && language !== 'en') {
+      try {
+        const transRes = await fetch('/translate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: content, source: 'en', target: language })
+        });
+        const transData = await transRes.json();
+        content = transData.translated || content;
+      } catch (e) {
+        console.error("Translation error:", e);
+      }
+    }
+
+    appendMessage(msg.role, content);
+  }
+
+  // Hide spinner
+  loadingSpinner.style.display = 'none';
+  chatBox.scrollTop = chatBox.scrollHeight;
+}
+
+
+
+// Append a message to the chat window
+function appendMessage(sender, text) {
+  const chatBox = document.getElementById('chat-box');
+  const msg = document.createElement('div');
+  msg.className = `chat-message ${sender}`;
+  if (sender === 'bot' || sender === 'assistant') {
+    msg.innerHTML = marked.parse(text);
+  } else {
+    msg.textContent = text;
+  }
+  chatBox.appendChild(msg);
+  chatBox.scrollTop = chatBox.scrollHeight;
+}
+
+
+
+
+
+// Send a message
+async function sendMessage() {
+  const chatInput = document.getElementById('chat-input');
+  const message = chatInput.value.trim();
+  const language = document.getElementById('language-selector').value;
+  if (!message) return;
+
+  appendMessage('user', message);
+  chatInput.value = '';
+
+  if (!currentChatId) {
+    const res = await fetch('/api/chats', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ first_message: message })
+    });
+    const data = await res.json();
+    currentChatId = data.chat_id;
+    await loadChats();
+  }
+
+  await fetch(`/api/chats/${currentChatId}/message`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role: 'user', content: message })
+  });
+
+  const response = await fetch('/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message, language, chat_id: currentChatId })  // ✅ language included
+  });
+
+  const data = await response.json();
+  appendMessage('bot', data.response || 'Sorry, an error occurred.');
+
+  await fetch(`/api/chats/${currentChatId}/message`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role: 'assistant', content: data.response })
+  });
+}
+
+
+document.addEventListener('DOMContentLoaded', function() {
+  document.getElementById('send-btn').onclick = sendMessage;
+  document.getElementById('chat-input').addEventListener('keydown', function(e) { if (e.key === 'Enter') sendMessage(); });
+  document.getElementById('new-chat-btn').onclick = createNewChat;
+  loadChats().then(() => {
+    const chatList = document.getElementById('chat-list');
+    if (chatList.children.length > 0) {
+      chatList.children[0].querySelector('button').click();
+    } else {
+      createNewChat();
+    }
+  });
+
+  // ✅ Add this inside the DOMContentLoaded block
+  document.getElementById('language-selector').addEventListener('change', () => {
+    if (currentChatId) {
+      loadChatMessages(currentChatId);
+    }
+  });
+});
+
+function showSpeechToast(message = "⚠️ Speech not recognized. Try again.") {
+  const toastEl = document.getElementById('speechToast');
+  const toastBody = toastEl.querySelector('.toast-body');
+  toastBody.textContent = message;
+
+  const toast = new bootstrap.Toast(toastEl, { delay: 4000 }); // auto-hide after 4s
+  toast.show();
+}
+
+let recognition;
+let isRecognising = false;
+
+document.addEventListener('DOMContentLoaded', () => {
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  recognition = new SpeechRecognition();
+  recognition.lang = 'en-IN';
+  recognition.interimResults = false;
+  recognition.maxAlternatives = 1;
+  recognition.continuous = true;
+
+  // Event handlers
+  recognition.onresult = (event) => {
+    const transcript = event.results[0][0].transcript;
+    document.getElementById('chat-input').value = transcript;
+  };
+
+  recognition.onend = () => {
+    isRecognising = false;
+    updateMicIcon(false);
+  };
+
+  recognition.onerror = (event) => {
+    console.error('Speech recognition error:', event.error);
+
+    if (event.error === "no-speech") {
+      showSpeechToast("🎤 No speech detected. Please try again.");
+    } else if (event.error === "audio-capture") {
+      showSpeechToast("🎤 Microphone not available.");
+    } else {
+      showSpeechToast("🎤 Error: " + event.error);
+    }
+
+    isRecognising = false;
+    updateMicIcon(false);
+  };
+});
+
+document.getElementById('mic-btn').addEventListener('click', () => {
+  if (!recognition) return;
+
+  const micBtn = document.getElementById('mic-btn');
+
+  if (!isRecognising) {
+    try {
+      recognition.start();
+      isRecognising = true;
+      updateMicIcon(true);
+    } catch (e) {
+      console.error('Recognition start error:', e);
+    }
+  } else {
+    recognition.stop();  // <-- this is the key part
+    isRecognising = false;
+    updateMicIcon(false);
+  }
+});
+
+// Helper function to update mic icon
+function updateMicIcon(isActive) {
+  const micBtn = document.getElementById('mic-btn');
+  micBtn.disabled = false;
+  micBtn.innerHTML = isActive
+    ? '<i class="bi bi-record-circle text-danger"></i>'
+    : '<i class="bi bi-mic"></i>';
+}
+</script>
+<style>
+:root {
+  --primary: #2563eb;
+  --primary-light: #3b82f6;
+  --chat-bg: #f7f9fa;
+  --chat-bot-bg: #f1f5f9;
+  --chat-user-bg: #2563eb;
+  --chat-user-text: #fff;
+  --chat-bot-text: #222;
+  --sidebar-active: #e0e7ff;
+  --sidebar-hover: #f1f5ff;
+  --chat-shadow: 0 2px 12px 0 rgba(0,0,0,0.10);
+}
+[data-theme="dark"] {
+  --chat-bg: #23243a;
+  --chat-bot-bg: #2a2a3e;
+  --chat-user-bg: #2563eb;
+  --chat-user-text: #fff;
+  --chat-bot-text: #e0e0e0;
+  --sidebar-active: #23243a;
+  --sidebar-hover: #34344e;
+  --chat-shadow: 0 2px 12px 0 rgba(0,0,0,0.30);
+}
+#chat-sidebar { border-right: 1px solid var(--card-bg); min-height: 80vh; background: var(--card-bg); }
+#chat-list .active { background: var(--sidebar-active); color: var(--primary); font-weight: 600; }
+#chat-list .list-group-item-action:hover { background: var(--sidebar-hover); color: var(--primary); }
+#chat-section { margin-top: 30px; background: var(--card-bg); border-radius: 1.2rem; box-shadow: var(--chat-shadow); }
+.card-header.bg-gradient-primary { background: linear-gradient(90deg, var(--primary) 0%, var(--primary-light) 100%) !important; border-radius: 1.2rem 1.2rem 0 0; }
+.card-header strong { font-size: 1.1rem; }
+.card-body#chat-box { background: var(--chat-bg); border-radius: 0 0 1.2rem 1.2rem; }
+.chat-message { margin: 16px 0; padding: 16px 22px; border-radius: 1.5rem; max-width: 75%; word-wrap: break-word; white-space: pre-line; font-size: 1.08rem; box-shadow: 0 2px 8px 0 rgba(0,0,0,0.06); transition: background 0.2s, color 0.2s; }
+.chat-message.user { background: linear-gradient(90deg, var(--primary) 60%, var(--primary-light) 100%); color: var(--chat-user-text); margin-left: auto; border-bottom-right-radius: 0.5rem; text-align: right; font-weight: 500; box-shadow: 0 2px 8px 0 rgba(37,99,235,0.10); }
+.chat-message.bot, .chat-message.assistant { background: var(--chat-bot-bg); color: var(--chat-bot-text); margin-right: auto; border-bottom-left-radius: 0.5rem; text-align: left; font-weight: 400; }
+#chat-list .btn-link { text-decoration: none; }
+#chat-list .btn-link:focus { outline: none; box-shadow: none; }
+#chat-list .btn-link, #chat-list .btn-link i { color: var(--text-muted); }
+#chat-list .btn-link.text-danger, #chat-list .btn-link.text-danger i { color: #e11d48; }
+#chat-list .btn-link.text-danger:hover { background: #fee2e2; }
+#chat-input { background: var(--chat-bot-bg); border-radius: 1rem; color: var(--text); }
+#send-btn { background: var(--primary); color: #fff; border-radius: 1rem; }
+#send-btn:hover { background: var(--primary-light); }
+
+<!-- Symptom Resolver Section -->
+<div class="container mt-4">
+  <div class="row justify-content-center">
+    <div class="col-md-8">
+      <div class="card shadow-sm border-0 mb-4">
+        <div class="card-header bg-gradient-primary text-white d-flex align-items-center rounded-top">
+          <i class="bi bi-heart-pulse me-2"></i>
+          <strong>Current Symptoms</strong>
+        </div>
+        <div class="card-body" id="symptom-list-section">
+          <div id="symptom-list-loading" class="text-center my-2" style="display: none;">
+            <div class="spinner-border text-primary" role="status">
+              <span class="visually-hidden">Loading symptoms...</span>
+            </div>
+          </div>
+          <ul class="list-group" id="symptom-list"></ul>
+          <div id="no-symptoms-msg" class="text-muted text-center" style="display:none;">No current symptoms.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// --- Symptom Resolver Logic ---
+async function loadSymptoms() {
+  const list = document.getElementById('symptom-list');
+  const loading = document.getElementById('symptom-list-loading');
+  const noMsg = document.getElementById('no-symptoms-msg');
+  list.innerHTML = '';
+  loading.style.display = 'block';
+  noMsg.style.display = 'none';
+  try {
+    const res = await fetch('/api/symptoms');
+    const symptoms = await res.json();
+    loading.style.display = 'none';
+    if (!Array.isArray(symptoms) || symptoms.length === 0) {
+      noMsg.style.display = 'block';
+      return;
+    }
+    symptoms.forEach(sym => {
+      const li = document.createElement('li');
+      li.className = 'list-group-item d-flex justify-content-between align-items-center';
+      li.innerHTML = `<span><strong>${sym.symptom.charAt(0).toUpperCase() + sym.symptom.slice(1)}</strong>${sym.description ? ': ' + sym.description : ''} <span class='badge bg-danger ms-2'>${sym.severity}</span></span>`;
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-sm btn-outline-success';
+      btn.innerHTML = '<i class="bi bi-check-circle"></i> Resolved';
+      btn.onclick = async () => {
+        btn.disabled = true;
+        await fetch(`/api/symptoms/${sym._id}/resolve`, { method: 'POST' });
+        await loadSymptoms();
+      };
+      li.appendChild(btn);
+      list.appendChild(li);
+    });
+  } catch (e) {
+    loading.style.display = 'none';
+    noMsg.style.display = 'block';
+    noMsg.textContent = 'Failed to load symptoms.';
+  }
+}
+document.addEventListener('DOMContentLoaded', loadSymptoms);
+</script>
+</style>
+{% endblock %}
