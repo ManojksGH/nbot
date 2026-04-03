@@ -11,7 +11,9 @@ groq
 langchain-groq
 fastembed
 flask
+flask-session[mongodb]
 flask-bcrypt
+fLask-limiter
 flask-session
 pymongo
 deep-translator
